@@ -697,7 +697,7 @@ pub unsafe extern "C" fn crate_config_add_console_port(
                 return fail(Status::InvalidArgument, "a port needs a name");
             }
             // SAFETY: the caller's contract.
-            let name = match unsafe { CStr::from_ptr(name) }.to_str() {
+            let name = match CStr::from_ptr(name).to_str() {
                 Ok(name) => name,
                 Err(_) => return fail(Status::InvalidArgument, "a port's name is not UTF-8"),
             };
