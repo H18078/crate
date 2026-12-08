@@ -713,7 +713,11 @@ pub unsafe extern "C" fn crate_config_add_console_port(
                     ),
                 );
             }
-            if console.ports.iter().any(|(existing, _)| existing.as_str() == name) {
+            if console
+                .ports
+                .iter()
+                .any(|(existing, _)| existing.as_str() == name)
+            {
                 return fail(
                     Status::InvalidArgument,
                     format!("two ports of one console named {name:?}"),
@@ -900,7 +904,13 @@ mod tests {
             let serial = index;
             let mut port = 9;
             assert_eq!(
-                crate_config_add_console_port(c, serial, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    serial,
+                    c"agent".as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::InvalidArgument,
                 "the serial console has no ports"
             );
@@ -910,43 +920,91 @@ mod tests {
             );
             let virtio = index;
             assert_eq!(
-                crate_config_add_console_port(c, 7, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    7,
+                    c"agent".as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::InvalidArgument,
                 "no console 7"
             );
             assert_eq!(
-                crate_config_add_console_port(c, virtio, std::ptr::null(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    virtio,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::InvalidArgument,
                 "a port needs a name"
             );
             assert_eq!(
-                crate_config_add_console_port(c, virtio, c"".as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    virtio,
+                    c"".as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::InvalidArgument,
                 "an empty name"
             );
             let long = c"a1234567890123456789012345678901";
             assert_eq!(
-                crate_config_add_console_port(c, virtio, long.as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    virtio,
+                    long.as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::InvalidArgument,
                 "32 bytes is too long"
             );
             assert_eq!(
-                crate_config_add_console_port(c, virtio, c"a b".as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    virtio,
+                    c"a b".as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::InvalidArgument,
                 "a space is not printable graphic ASCII"
             );
             assert_eq!(
-                crate_config_add_console_port(c, virtio, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    virtio,
+                    c"agent".as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::Ok
             );
             assert_eq!(port, 1, "port 0 is the console itself");
             assert_eq!(
-                crate_config_add_console_port(c, virtio, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    virtio,
+                    c"agent".as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::InvalidArgument,
                 "two ports of one console with the same name"
             );
             assert_eq!(
-                crate_config_add_console_port(c, virtio, c"files".as_ptr(), std::ptr::null(), &mut port),
+                crate_config_add_console_port(
+                    c,
+                    virtio,
+                    c"files".as_ptr(),
+                    std::ptr::null(),
+                    &mut port
+                ),
                 Status::Ok
             );
             assert_eq!(port, 2);

@@ -356,7 +356,9 @@ impl Control {
         bytes[4..6].copy_from_slice(&message.event.to_le_bytes());
         bytes[6..8].copy_from_slice(&message.value.to_le_bytes());
         bytes[CTRL_HDR..total].copy_from_slice(&message.name);
-        let written = chain.write_all(queue.memory(), &bytes[..total]).unwrap_or(0);
+        let written = chain
+            .write_all(queue.memory(), &bytes[..total])
+            .unwrap_or(0);
         if queue.add_used(chain.head, written as u32).is_err() {
             return false;
         }
@@ -737,9 +739,10 @@ mod tests {
         let second = agent_out.clone();
         let seen = events.clone();
         let mut dev = Console::with_ports(vec![
-            PortConfig::new("console", Arc::new(move |b: &[u8]| {
-                first.lock().unwrap().extend_from_slice(b)
-            })),
+            PortConfig::new(
+                "console",
+                Arc::new(move |b: &[u8]| first.lock().unwrap().extend_from_slice(b)),
+            ),
             PortConfig {
                 name: "agent".into(),
                 output: Arc::new(move |b: &[u8]| second.lock().unwrap().extend_from_slice(b)),

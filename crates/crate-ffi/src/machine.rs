@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use crate_core::board::CpuBackend;
 use crate_core::run::{RunControl, StopReason};
+use crate_devices::virtio::console::PortEvent;
 use crate_host::disk::{FileDisk, Flush};
 use crate_host::jit::JitRegion;
 use crate_host::slirp::UserNet;
 use crate_jit::backend::Jit;
-use crate_devices::virtio::console::PortEvent;
 use crate_virt::{
     ConsoleConfig, ConsolePortConfig, InputConfig, NetworkConfig, VirtConfig, VirtMachine,
 };
