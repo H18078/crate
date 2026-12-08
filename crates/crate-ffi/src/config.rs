@@ -920,13 +920,7 @@ mod tests {
             );
             let virtio = index;
             assert_eq!(
-                crate_config_add_console_port(
-                    c,
-                    7,
-                    c"agent".as_ptr(),
-                    std::ptr::null(),
-                    &mut port
-                ),
+                crate_config_add_console_port(c, 7, c"agent".as_ptr(), std::ptr::null(), &mut port),
                 Status::InvalidArgument,
                 "no console 7"
             );
@@ -942,13 +936,7 @@ mod tests {
                 "a port needs a name"
             );
             assert_eq!(
-                crate_config_add_console_port(
-                    c,
-                    virtio,
-                    c"".as_ptr(),
-                    std::ptr::null(),
-                    &mut port
-                ),
+                crate_config_add_console_port(c, virtio, c"".as_ptr(), std::ptr::null(), &mut port),
                 Status::InvalidArgument,
                 "an empty name"
             );
