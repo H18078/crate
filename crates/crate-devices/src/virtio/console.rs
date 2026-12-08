@@ -645,6 +645,7 @@ impl VirtioDevice for Console {
 
 #[cfg(test)]
 mod tests {
+    use super::super::queue::QueueConfig;
     use super::super::queue::testing::*;
     use super::*;
     use crate_core::irq::{IrqLine, LevelRecorder};
