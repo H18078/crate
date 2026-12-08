@@ -23,8 +23,9 @@
 //!
 //! The control receive queue (2, device to driver) carries `PORT_ADD`,
 //! `PORT_NAME`, `CONSOLE_PORT` and `PORT_OPEN`; the control transmit queue
-//! (3, driver to device) carries `DEVICE_READY`, `PORT_READY`, `PORT_OPEN`
-//! and `PORT_CLOSE`. The device says nothing until the driver sends
+//! (3, driver to device) carries `DEVICE_READY`, `PORT_READY` and `PORT_OPEN`
+//! — whose value is 0 when the port closes; there is no separate event for
+//! that. The device says nothing until the driver sends
 //! `DEVICE_READY`; after that each port gets `PORT_ADD`, and once the driver
 //! answers `PORT_READY` its name, whether it is the console, and that the
 //! host side is connected (`PORT_OPEN`), without which the driver holds the
@@ -79,7 +80,7 @@ pub enum PortEvent {
     Ready,
     /// A process in the guest opened it (`PORT_OPEN`): something is listening.
     Open,
-    /// It closed it (`PORT_CLOSE`), or the machine reset.
+    /// It closed it (`PORT_OPEN` with value 0), or the machine reset.
     Closed,
 }
 
@@ -464,11 +465,6 @@ impl Control {
                         port.set_open(value != 0);
                     }
                 }
-                EV_PORT_CLOSE => {
-                    if let Some(port) = ports.get(id as usize) {
-                        port.set_open(false);
-                    }
-                }
                 _ => {}
             }
         }
@@ -593,9 +589,10 @@ impl VirtioDevice for Console {
         if !self.multiport {
             return;
         }
+        let interrupt = activation.interrupt.clone();
         self.control = Some(Control {
-            rx: queues.next(),
-            tx: queues.next(),
+            rx: queues.next().map(|queue| (queue, interrupt.clone())),
+            tx: queues.next().map(|queue| (queue, interrupt)),
             device_ready: false,
             outbox: VecDeque::new(),
         });
