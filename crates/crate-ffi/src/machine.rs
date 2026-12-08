@@ -18,7 +18,10 @@ use crate_host::disk::{FileDisk, Flush};
 use crate_host::jit::JitRegion;
 use crate_host::slirp::UserNet;
 use crate_jit::backend::Jit;
-use crate_virt::{ConsoleConfig, InputConfig, NetworkConfig, VirtConfig, VirtMachine};
+use crate_devices::virtio::console::PortEvent;
+use crate_virt::{
+    ConsoleConfig, ConsolePortConfig, InputConfig, NetworkConfig, VirtConfig, VirtMachine,
+};
 
 use crate::config::{
     Backend, Config, DISK_FULL_FLUSH, DISK_NO_FLUSH, DISK_READ_ONLY, StateCallback,
@@ -200,23 +203,65 @@ fn build(config: &Config) -> Result<(VirtMachine, Vec<Arc<AppDisplay>>), Status>
         .enumerate()
         .map(|(index, console)| {
             let index = index as u32;
-            let console = *console;
+            let kind = console.kind;
+            let context = console.context;
+            let output = console.output;
+            let input_ready = console.input_ready;
+            let ports = console
+                .ports
+                .iter()
+                .enumerate()
+                .map(|(number, (name, callbacks))| {
+                    let port = (number + 1) as u32;
+                    let context = callbacks.context;
+                    let output = callbacks.output;
+                    let input_ready = callbacks.input_ready;
+                    let state = callbacks.state;
+                    ConsolePortConfig {
+                        name: name.clone(),
+                        output: Arc::new(move |bytes: &[u8]| {
+                            if let Some(output) = output {
+                                // SAFETY: the app's callback, with its own context.
+                                unsafe {
+                                    output(context.get(), index, port, bytes.as_ptr(), bytes.len())
+                                };
+                            }
+                        }),
+                        input_ready: input_ready.map(|ready| {
+                            Arc::new(move || {
+                                // SAFETY: as above.
+                                unsafe { ready(context.get(), index, port) }
+                            }) as Arc<dyn Fn() + Send + Sync>
+                        }),
+                        state: state.map(|state| {
+                            Arc::new(move |event: PortEvent| {
+                                let event = match event {
+                                    PortEvent::Ready => 0,
+                                    PortEvent::Open => 1,
+                                    PortEvent::Closed => 2,
+                                };
+                                // SAFETY: as above.
+                                unsafe { state(context.get(), index, port, event) }
+                            }) as Arc<dyn Fn(PortEvent) + Send + Sync>
+                        }),
+                    }
+                })
+                .collect();
             ConsoleConfig {
-                kind: console.kind,
+                kind,
                 output: Arc::new(move |bytes: &[u8]| {
-                    if let Some(output) = console.output {
+                    if let Some(output) = output {
                         // SAFETY: the app's callback, with its own context.
-                        unsafe {
-                            output(console.context.get(), index, bytes.as_ptr(), bytes.len())
-                        };
+                        unsafe { output(context.get(), index, bytes.as_ptr(), bytes.len()) };
                     }
                 }),
-                input_ready: console.input_ready.map(|ready| {
+                input_ready: input_ready.map(|ready| {
                     Arc::new(move || {
                         // SAFETY: as above.
-                        unsafe { ready(console.context.get(), index) }
+                        unsafe { ready(context.get(), index) }
                     }) as Arc<dyn Fn() + Send + Sync>
                 }),
+                ports,
             }
         })
         .collect();
@@ -515,6 +560,57 @@ pub unsafe extern "C" fn crate_machine_free(machine: *mut Machine) {
     *RUNNING.lock().unwrap() = None;
     drop(m);
     EXISTS.store(false, Ordering::Release);
+}
+
+/// `crate_console_write_port`.
+///
+/// # Safety
+///
+/// `machine` is NULL or a live machine; `bytes` is NULL or `length` readable
+/// bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crate_console_write_port(
+    machine: *mut Machine,
+    console: u32,
+    port: u32,
+    bytes: *const u8,
+    length: usize,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let Some(m) = (unsafe { machine.as_ref() }) else {
+        return 0;
+    };
+    if bytes.is_null() || length == 0 || m.virt.board().run.is_stopped() {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    let bytes = unsafe { std::slice::from_raw_parts(bytes, length) };
+    catch_unwind(AssertUnwindSafe(|| {
+        m.virt
+            .console_write_port(console as usize, port as usize, bytes)
+    }))
+    .unwrap_or(0)
+}
+
+/// `crate_console_port_open`.
+///
+/// # Safety
+///
+/// `machine` is NULL or a live machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crate_console_port_open(
+    machine: *const Machine,
+    console: u32,
+    port: u32,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let Some(m) = (unsafe { machine.as_ref() }) else {
+        return false;
+    };
+    catch_unwind(AssertUnwindSafe(|| {
+        m.virt.console_port_open(console as usize, port as usize)
+    }))
+    .unwrap_or(false)
 }
 
 /// `crate_console_write`.

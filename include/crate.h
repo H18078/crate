@@ -203,9 +203,10 @@ typedef struct crate_console_callbacks {
 
 /* A machine has at most one serial console; a second is
    CRATE_ERR_INVALID_ARGUMENT. Virtio consoles become hvc0, hvc1, ... in the
-   order they are added. `index` receives the console's number, counted over
-   both kinds in the order they are added, which crate_console_write and the
-   callbacks use. */
+   order they are added, and may carry further ports of their own
+   (crate_config_add_console_port). `index` receives the console's number,
+   counted over both kinds in the order they are added, which
+   crate_console_write and the callbacks use. */
 crate_status crate_config_add_console(crate_config *config, crate_console_kind kind,
                                       const crate_console_callbacks *callbacks, uint32_t *index);
 
@@ -214,6 +215,61 @@ crate_status crate_config_add_console(crate_config *config, crate_console_kind k
    guest is not reading. The app offers the rest when input_ready says so. */
 size_t crate_console_write(crate_machine *machine, uint32_t console, const uint8_t *bytes,
                            size_t length);
+
+/* ------------------------------------------------------ console ports */
+
+/* Port 0 of a virtio console is the console itself, hvc0, whose callbacks
+   crate_config_add_console took. Each port added here becomes a character
+   device of its own in the guest, /dev/vport0p1 onwards, named as given (the
+   name appears in /sys/class/virtio-ports/), and carries bytes rather than a
+   terminal: no line discipline, no echo, no window size. That is what an
+   agent of the app's own in the guest listens on, and what the app uses to
+   run a command and read its output without a terminal emulator in between.
+
+   A name is 1 to 31 printable ASCII bytes and unique within its console. The
+   serial console has no ports of its own. */
+
+typedef enum crate_console_state {
+    CRATE_CONSOLE_READY,  /* the driver has the port: it exists in the guest */
+    CRATE_CONSOLE_OPEN,   /* a process in the guest opened it: something listens */
+    CRATE_CONSOLE_CLOSED, /* it closed it, or the machine reset */
+} crate_console_state;
+
+typedef struct crate_console_port_callbacks {
+    size_t size; /* sizeof(crate_console_port_callbacks) */
+    void *context;
+    /* Bytes the guest wrote to this port, valid only during the call. */
+    void (*output)(void *context, uint32_t console, uint32_t port, const uint8_t *bytes,
+                   size_t length);
+    /* The port can take bytes again, after crate_console_write_port took
+       fewer than it was offered: once per such refusal, on the thread of the
+       guest CPU that posted buffers. It may call crate_console_write_port.
+       May be NULL; the app then retries on its own. */
+    void (*input_ready)(void *context, uint32_t console, uint32_t port);
+    /* What became of the port. Called on the thread that caused it, which
+       may be inside a call into crate; it may call crate_console_write_port.
+       May be NULL. */
+    void (*state)(void *context, uint32_t console, uint32_t port, crate_console_state state);
+} crate_console_port_callbacks;
+
+/* Adds a port after port 0 of console `console`, which must be a virtio
+   console. `port` receives the port's number in the device: 1 for the first
+   one added, then 2, and so on. */
+crate_status crate_config_add_console_port(crate_config *config, uint32_t console,
+                                           const char *name,
+                                           const crate_console_port_callbacks *callbacks,
+                                           uint32_t *port);
+
+/* Bytes for the guest to read on one port. Never blocks: returns how many
+   were taken, which is none until the guest's driver has the port and has
+   posted buffers. The app offers the rest when input_ready says so. */
+size_t crate_console_write_port(crate_machine *machine, uint32_t console, uint32_t port,
+                                const uint8_t *bytes, size_t length);
+
+/* Whether a process in the guest has the port open: for an agent of the
+   app's, that it is running and listening. False for the serial console, for
+   a port the machine does not have, and before the agent opens it. */
+bool crate_console_port_open(crate_machine *machine, uint32_t console, uint32_t port);
 
 /* ---------------------------------------------------------------- display */
 

@@ -53,13 +53,39 @@ pub struct ConsoleCallbacks {
     input_ready: Option<InputReadyFn>,
 }
 
-/// An app's console callbacks, copied out of its struct.
+pub type PortOutputFn = unsafe extern "C" fn(*mut c_void, u32, u32, *const u8, usize);
+pub type PortInputReadyFn = unsafe extern "C" fn(*mut c_void, u32, u32);
+pub type PortStateFn = unsafe extern "C" fn(*mut c_void, u32, u32, c_int);
+
+/// `crate_console_port_callbacks`, as laid out in crate.h.
+#[repr(C)]
+pub struct ConsolePortCallbacks {
+    size: usize,
+    context: *mut c_void,
+    output: Option<PortOutputFn>,
+    input_ready: Option<PortInputReadyFn>,
+    state: Option<PortStateFn>,
+}
+
+/// An app's callbacks for one port of a console.
 #[derive(Clone, Copy)]
+pub(crate) struct PortCallbacks {
+    pub context: Context,
+    pub output: Option<PortOutputFn>,
+    pub input_ready: Option<PortInputReadyFn>,
+    pub state: Option<PortStateFn>,
+}
+
+/// An app's console callbacks, copied out of its struct.
+#[derive(Clone)]
 pub(crate) struct Console {
     pub kind: ConsoleKind,
     pub context: Context,
     pub output: Option<OutputFn>,
     pub input_ready: Option<InputReadyFn>,
+    /// Ports after port 0, which is the console itself: the name the guest
+    /// sees and the app's callbacks for it.
+    pub ports: Vec<(String, PortCallbacks)>,
 }
 
 pub type StateFn = unsafe extern "C" fn(*mut c_void, c_int, c_int);
@@ -614,6 +640,7 @@ pub unsafe extern "C" fn crate_config_add_console(
                 context: Context(std::ptr::null_mut()),
                 output: None,
                 input_ready: None,
+                ports: Vec::new(),
             };
             if !callbacks.is_null() {
                 // Only the fields the app's struct has: `size` says which.
@@ -633,6 +660,94 @@ pub unsafe extern "C" fn crate_config_add_console(
             c.consoles.push(console);
             if let Some(index) = index.as_mut() {
                 *index = (c.consoles.len() - 1) as u32;
+            }
+            Status::Ok
+        })
+    }
+}
+
+/// `crate_config_add_console_port`.
+///
+/// # Safety
+///
+/// As for `crate_config_free`; `name` is a NUL-terminated string; `callbacks`
+/// is NULL or a struct whose `size` says how much of it there is; `index` is
+/// NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crate_config_add_console_port(
+    config: *mut Config,
+    console: u32,
+    name: *const c_char,
+    callbacks: *const ConsolePortCallbacks,
+    index: *mut u32,
+) -> Status {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with(config, |c| {
+            let Some(console) = c.consoles.get_mut(console as usize) else {
+                return fail(Status::InvalidArgument, format!("no console {console}"));
+            };
+            if console.kind != ConsoleKind::Virtio {
+                return fail(
+                    Status::InvalidArgument,
+                    "the serial console has no ports of its own",
+                );
+            }
+            if name.is_null() {
+                return fail(Status::InvalidArgument, "a port needs a name");
+            }
+            // SAFETY: the caller's contract.
+            let name = match unsafe { CStr::from_ptr(name) }.to_str() {
+                Ok(name) => name,
+                Err(_) => return fail(Status::InvalidArgument, "a port's name is not UTF-8"),
+            };
+            if name.is_empty()
+                || name.len() > crate_devices::virtio::console::MAX_NAME
+                || !name.bytes().all(|b| b.is_ascii_graphic())
+            {
+                return fail(
+                    Status::InvalidArgument,
+                    format!(
+                        "port name {name:?}: {} printable ASCII bytes at most",
+                        crate_devices::virtio::console::MAX_NAME
+                    ),
+                );
+            }
+            if console.ports.iter().any(|(existing, _)| existing.as_str() == name) {
+                return fail(
+                    Status::InvalidArgument,
+                    format!("two ports of one console named {name:?}"),
+                );
+            }
+            let mut port = PortCallbacks {
+                context: Context(std::ptr::null_mut()),
+                output: None,
+                input_ready: None,
+                state: None,
+            };
+            if !callbacks.is_null() {
+                // Only the fields the app's struct has: `size` says which.
+                let size = (*callbacks).size;
+                let has = |field_end: usize| size >= field_end;
+                use std::mem::{offset_of, size_of};
+                if has(offset_of!(ConsolePortCallbacks, context) + size_of::<*mut c_void>()) {
+                    port.context = Context((*callbacks).context);
+                }
+                if has(offset_of!(ConsolePortCallbacks, output) + size_of::<usize>()) {
+                    port.output = (*callbacks).output;
+                }
+                if has(offset_of!(ConsolePortCallbacks, input_ready) + size_of::<usize>()) {
+                    port.input_ready = (*callbacks).input_ready;
+                }
+                if has(offset_of!(ConsolePortCallbacks, state) + size_of::<usize>()) {
+                    port.state = (*callbacks).state;
+                }
+            }
+            console.ports.push((name.to_owned(), port));
+            if let Some(index) = index.as_mut() {
+                // Port 0 is the console's own; the ports added here are 1, 2,
+                // and so on.
+                *index = console.ports.len() as u32;
             }
             Status::Ok
         })
@@ -764,9 +879,79 @@ mod tests {
                 crate_config_add_console(c, 1, &old, std::ptr::null_mut()),
                 Status::Ok
             );
-            let console = (&*c).consoles[0];
+            let console = &(&*c).consoles[0];
             assert!(console.output.is_some());
             assert!(console.input_ready.is_none());
+            assert!(console.ports.is_empty());
+            crate_config_free(c);
+        }
+    }
+
+    #[test]
+    fn adds_ports_to_a_virtio_console_only() {
+        // SAFETY: a config made here and freed at the end.
+        unsafe {
+            let c = new();
+            let mut index = 0;
+            assert_eq!(
+                crate_config_add_console(c, 0, std::ptr::null(), &mut index),
+                Status::Ok
+            );
+            let serial = index;
+            let mut port = 9;
+            assert_eq!(
+                crate_config_add_console_port(c, serial, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                Status::InvalidArgument,
+                "the serial console has no ports"
+            );
+            assert_eq!(
+                crate_config_add_console(c, 1, std::ptr::null(), &mut index),
+                Status::Ok
+            );
+            let virtio = index;
+            assert_eq!(
+                crate_config_add_console_port(c, 7, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                Status::InvalidArgument,
+                "no console 7"
+            );
+            assert_eq!(
+                crate_config_add_console_port(c, virtio, std::ptr::null(), std::ptr::null(), &mut port),
+                Status::InvalidArgument,
+                "a port needs a name"
+            );
+            assert_eq!(
+                crate_config_add_console_port(c, virtio, c"".as_ptr(), std::ptr::null(), &mut port),
+                Status::InvalidArgument,
+                "an empty name"
+            );
+            let long = c"a1234567890123456789012345678901";
+            assert_eq!(
+                crate_config_add_console_port(c, virtio, long.as_ptr(), std::ptr::null(), &mut port),
+                Status::InvalidArgument,
+                "32 bytes is too long"
+            );
+            assert_eq!(
+                crate_config_add_console_port(c, virtio, c"a b".as_ptr(), std::ptr::null(), &mut port),
+                Status::InvalidArgument,
+                "a space is not printable graphic ASCII"
+            );
+            assert_eq!(
+                crate_config_add_console_port(c, virtio, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                Status::Ok
+            );
+            assert_eq!(port, 1, "port 0 is the console itself");
+            assert_eq!(
+                crate_config_add_console_port(c, virtio, c"agent".as_ptr(), std::ptr::null(), &mut port),
+                Status::InvalidArgument,
+                "two ports of one console with the same name"
+            );
+            assert_eq!(
+                crate_config_add_console_port(c, virtio, c"files".as_ptr(), std::ptr::null(), &mut port),
+                Status::Ok
+            );
+            assert_eq!(port, 2);
+            assert_eq!((&*c).consoles[1].ports.len(), 2);
+            assert_eq!((&*c).consoles[1].ports[0].0, "agent");
             crate_config_free(c);
         }
     }

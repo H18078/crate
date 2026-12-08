@@ -1,0 +1,16 @@
+[Unit]
+Description=crate agent: the app's channel into this machine
+Documentation=https://github.com/oneamendez/crate/blob/main/docs/AGENT.md
+After=dev-vport0p1.device
+ConditionPathExists=/dev/vport0p1
+
+[Service]
+ExecStart=/usr/local/bin/crate-agent agent
+Restart=always
+RestartSec=1
+# One frame at a time, and the app drains the port; no limit is needed here
+# beyond the default, but a runaway program should not take the machine down.
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

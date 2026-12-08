@@ -361,6 +361,7 @@ fn run(args: Args) -> Result<StopReason> {
         kind: ConsoleKind::Serial,
         output: stdout,
         input_ready: None,
+        ports: Vec::new(),
     }];
     let hvc_client: Arc<Mutex<Option<UnixStream>>> = Arc::default();
     let hvc_listener = match &args.virtio_console {
@@ -377,6 +378,7 @@ fn run(args: Args) -> Result<StopReason> {
                     }
                 }),
                 input_ready: None,
+                ports: Vec::new(),
             });
             Some(listener)
         }

@@ -28,7 +28,7 @@ use crate_core::run::{RunControl, StopReason};
 use crate_core::window::HostWindow;
 use crate_core::{Error, Result, debug};
 use crate_devices::gicv3::{self, GicV3};
-use crate_devices::virtio::console::{Console, ConsoleInput};
+use crate_devices::virtio::console::{Console, ConsolePort, PortConfig, PortEvent};
 use crate_devices::virtio::gpu::{Gpu, GpuConfig, GpuControl};
 use crate_devices::virtio::input::{Input, InputKind, Inputs};
 use crate_devices::virtio::mmio::VirtioMmio;
@@ -59,6 +59,20 @@ pub struct ConsoleConfig {
     /// Told when the console can take bytes again after `console_write`
     /// took fewer than it was offered.
     pub input_ready: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Further ports on a virtio console, after port 0 (the console itself).
+    /// Each becomes a character device in the guest, `/dev/vport0pN` under
+    /// the name given here. One is enough to give an app a channel of its
+    /// own; the serial console has none.
+    pub ports: Vec<ConsolePortConfig>,
+}
+
+pub struct ConsolePortConfig {
+    /// The name the guest sees in `/sys/class/virtio-ports/`.
+    pub name: String,
+    pub output: Output,
+    pub input_ready: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Told when the guest acknowledges, opens or closes the port.
+    pub state: Option<Arc<dyn Fn(PortEvent) + Send + Sync>>,
 }
 
 pub struct NetworkConfig {
@@ -117,7 +131,7 @@ pub struct VirtConfig {
 
 enum ConsoleHandle {
     Serial(Arc<Pl011>),
-    Virtio(ConsoleInput),
+    Virtio(Vec<ConsolePort>),
 }
 
 pub struct VirtMachine {
@@ -283,11 +297,21 @@ impl VirtMachine {
                     consoles.push(ConsoleHandle::Serial(uart.clone()))
                 }
                 ConsoleKind::Virtio => {
-                    let device = Console::new(console.output.clone());
-                    if let Some(ready) = &console.input_ready {
-                        device.input().set_input_ready(ready.clone());
+                    let mut specs = vec![PortConfig::new("console", console.output.clone())];
+                    specs[0].input_ready = console.input_ready.clone();
+                    for port in &console.ports {
+                        specs.push(PortConfig {
+                            name: port.name.clone(),
+                            output: port.output.clone(),
+                            input_ready: port.input_ready.clone(),
+                            state: port.state.clone(),
+                        });
                     }
-                    consoles.push(ConsoleHandle::Virtio(device.input()));
+                    let device = Console::with_ports(specs);
+                    let handles = (0..device.port_count())
+                        .filter_map(|index| device.port(index))
+                        .collect();
+                    consoles.push(ConsoleHandle::Virtio(handles));
                     devices.push(Box::new(device));
                 }
             }
@@ -402,12 +426,40 @@ impl VirtMachine {
     }
 
     /// Bytes for console `index` (in the order the config listed them) to
-    /// read. Never blocks: returns how many were taken.
+    /// read on its port 0. Never blocks: returns how many were taken.
     pub fn console_write(&self, index: usize, bytes: &[u8]) -> usize {
+        self.console_write_port(index, 0, bytes)
+    }
+
+    /// Bytes for port `port` of console `index`. Port 0 is the console
+    /// itself; the others are the ones the config listed after it.
+    pub fn console_write_port(&self, index: usize, port: usize, bytes: &[u8]) -> usize {
         match self.consoles.get(index) {
-            Some(ConsoleHandle::Serial(uart)) => uart.receive(bytes),
-            Some(ConsoleHandle::Virtio(input)) => input.write(bytes),
+            Some(ConsoleHandle::Serial(uart)) if port == 0 => uart.receive(bytes),
+            Some(ConsoleHandle::Virtio(ports)) => {
+                ports.get(port).map(|port| port.write(bytes)).unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+
+    /// How many ports console `index` has: one for the serial console.
+    pub fn console_port_count(&self, index: usize) -> usize {
+        match self.consoles.get(index) {
+            Some(ConsoleHandle::Serial(_)) => 1,
+            Some(ConsoleHandle::Virtio(ports)) => ports.len(),
             None => 0,
+        }
+    }
+
+    /// Whether a process in the guest has port `port` of console `index`
+    /// open: for an agent of the app's, that it is running and listening.
+    pub fn console_port_open(&self, index: usize, port: usize) -> bool {
+        match self.consoles.get(index) {
+            Some(ConsoleHandle::Virtio(ports)) => {
+                ports.get(port).map(|port| port.is_open()).unwrap_or(false)
+            }
+            _ => false,
         }
     }
 }
